@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IncidentZero — Self-Healing SRE Control Plane</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <div class="max-w-6xl mx-auto px-6 py-8">
+    <!-- Header -->
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-slate-800 pb-6">
+      <div>
+        <div class="flex items-center gap-3">
+          <span class="inline-block w-3 h-3 rounded-full bg-emerald-400 animate-pulse"></span>
+          <h1 class="text-2xl font-bold tracking-tight">IncidentZero</h1>
+          <span id="mode-badge" class="text-xs px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">Loading...</span>
+        </div>
+        <p class="text-slate-400 text-sm mt-1">Autonomous Self-Healing SRE Agent · ML Anomaly Detection + LLM RCA + Sandboxed Verification</p>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button onclick="triggerHealthy()" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-sm font-medium border border-slate-700 transition">
+          Simulate Healthy Request
+        </button>
+        <button onclick="triggerBug()" id="bug-btn" class="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-sm font-semibold transition">
+          Trigger Production Bug
+        </button>
+        <button onclick="resetDemo()" class="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-sm text-slate-400 border border-slate-800 transition">
+          Reset
+        </button>
+      </div>
+    </div>
+
+    <!-- KPI Cards -->
+    <div class="grid grid-cols-2 md:grid-cols-5 gap-4 my-6">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Total Events</div>
+        <div id="kpi-total" class="text-2xl font-bold mt-1">0</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Anomalies</div>
+        <div id="kpi-anomalies" class="text-2xl font-bold text-amber-400 mt-1">0</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Deduplicated</div>
+        <div id="kpi-dedup" class="text-2xl font-bold text-sky-400 mt-1">0</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">Sandbox Verified</div>
+        <div id="kpi-verified" class="text-2xl font-bold text-emerald-400 mt-1">0</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase">PRs Opened</div>
+        <div id="kpi-prs" class="text-2xl font-bold text-violet-400 mt-1">0</div>
+      </div>
+    </div>
+
+    <!-- Incident Feed -->
+    <div class="mt-8">
+      <h2 class="text-lg font-semibold mb-3">Live Incident & Healing Feed</h2>
+      <div id="incidents-list" class="space-y-4">
+        <div class="text-slate-500 text-sm border border-dashed border-slate-800 rounded-xl p-8 text-center">
+          No events ingested yet. Click <strong>Simulate Healthy Request</strong> or <strong>Trigger Production Bug</strong> above.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const badgeColors = {
+      healthy: "bg-emerald-950 text-emerald-300 border-emerald-800",
+      deduplicated: "bg-sky-950 text-sky-300 border-sky-800",
+      verification_failed: "bg-rose-950 text-rose-300 border-rose-800",
+      verified_dry_run: "bg-amber-950 text-amber-300 border-amber-800",
+      pr_opened: "bg-violet-950 text-violet-300 border-violet-800",
+    };
+
+    async function refresh() {
+      const [health, metrics, incidents] = await Promise.all([
+        fetch("/health").then(r => r.json()),
+        fetch("/metrics").then(r => r.json()),
+        fetch("/incidents").then(r => r.json()),
+      ]);
+
+      const modeBadge = document.getElementById("mode-badge");
+      modeBadge.textContent = health.mock_mode ? "Agent: Mock Mode" : "Agent: Gemini Live";
+
+      document.getElementById("kpi-total").textContent = metrics.total_events;
+      document.getElementById("kpi-anomalies").textContent = metrics.anomalies_detected;
+      document.getElementById("kpi-dedup").textContent = metrics.deduplicated_suppressed;
+      document.getElementById("kpi-verified").textContent = metrics.sandbox_verified_fixes;
+      document.getElementById("kpi-prs").textContent = metrics.prs_opened;
+
+      const list = document.getElementById("incidents-list");
+      if (!incidents.length) {
+        list.innerHTML = `<div class="text-slate-500 text-sm border border-dashed border-slate-800 rounded-xl p-8 text-center">No events ingested yet. Click <strong>Simulate Healthy Request</strong> or <strong>Trigger Production Bug</strong> above.</div>`;
+        return;
+      }
+
+      list.innerHTML = incidents.map(inc => {
+        const color = badgeColors[inc.status] || "bg-slate-800 text-slate-300 border-slate-700";
+        const rcaHtml = inc.patch ? `
+          <div class="mt-3 bg-slate-950 border border-slate-800 rounded-lg p-3 text-xs space-y-1.5">
+            <div><span class="text-slate-400">Root Cause:</span> ${inc.patch.rca.root_cause}</div>
+            <div><span class="text-slate-400">Fix Summary:</span> ${inc.patch.rca.fix_summary}</div>
+            <div><span class="text-slate-400">Agent:</span> <span class="text-emerald-300">${inc.patch.mode}</span> · <span class="text-slate-400">Confidence:</span> ${(inc.patch.rca.confidence * 100).toFixed(0)}%</div>
+          </div>` : "";
+
+        const verHtml = inc.verification ? `
+          <div class="mt-2 flex flex-wrap gap-3 text-xs">
+            <span class="px-2 py-1 rounded bg-slate-950 border border-slate-800">Sandbox: <strong>${inc.verification.sandbox_mode}</strong></span>
+            <span class="px-2 py-1 rounded bg-slate-950 border border-slate-800">Pytest: <strong class="${inc.verification.pytest_passed ? 'text-emerald-400' : 'text-rose-400'}">${inc.verification.pytest_passed ? 'PASSED' : 'FAILED'}</strong></span>
+            <span class="px-2 py-1 rounded bg-slate-950 border border-slate-800">HTTP Replay: <strong class="${inc.verification.replay_passed ? 'text-emerald-400' : 'text-rose-400'}">${inc.verification.replay_status_code} (${inc.verification.replay_passed ? 'FIXED' : 'FAIL'})</strong></span>
+          </div>` : "";
+
+        const prHtml = inc.pr ? `
+          <div class="mt-2 text-xs text-slate-300">
+            <strong>PR:</strong> ${inc.pr.pr_url ? `<a href="${inc.pr.pr_url}" target="_blank" class="text-violet-400 underline">${inc.pr.pr_url}</a>` : `<span class="text-amber-300">[${inc.pr.status}]</span> ${inc.pr.branch_name} — ${inc.pr.message}`}
+          </div>` : "";
+
+        return `
+          <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5">
+                <span class="text-xs font-mono text-slate-400">#${inc.id}</span>
+                <span class="font-mono text-sm font-semibold">${inc.event.method} ${inc.event.endpoint}</span>
+                <span class="text-xs px-2 py-0.5 rounded bg-slate-800">HTTP ${inc.event.status_code}</span>
+                <span class="text-xs text-slate-400">${inc.event.latency_ms.toFixed(1)} ms</span>
+              </div>
+              <span class="text-xs px-2.5 py-1 rounded-full border ${color}">${inc.status}</span>
+            </div>
+            <div class="text-xs text-slate-400 mt-2">
+              ML Detector: ${inc.anomaly.reason} (score: ${inc.anomaly.anomaly_score}, sig: <code>${inc.anomaly.error_signature}</code>)
+            </div>
+            ${rcaHtml}
+            ${verHtml}
+            ${prHtml}
+          </div>`;
+      }).join("");
+    }
+
+    async function triggerHealthy() {
+      await fetch("/demo/trigger-healthy", { method: "POST" });
+      await refresh();
+    }
+
+    async function triggerBug() {
+      const btn = document.getElementById("bug-btn");
+      btn.disabled = true;
+      btn.textContent = "Healing in Sandbox...";
+      try {
+        await fetch("/demo/trigger-bug", { method: "POST" });
+        await refresh();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Trigger Production Bug";
+      }
+    }
+
+    async function resetDemo() {
+      await fetch("/demo/reset", { method: "POST" });
+      await refresh();
+    }
+
+    refresh();
+  </script>
+</body>
+</html>
