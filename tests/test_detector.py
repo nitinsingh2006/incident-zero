@@ -30,7 +30,9 @@ def test_500_error_flagged_and_deduplicated_during_cooldown():
 
 
 def test_latency_outlier_flagged_by_isolation_forest():
-    detector = AnomalyDetector(cooldown_seconds=60)
+    detector = AnomalyDetector(cooldown_seconds=60, warmup_samples=10)
+    for i in range(10):
+        detector.evaluate(LogEvent(endpoint="/checkout", method="POST", status_code=200, latency_ms=35.0 + (i % 5)))
     slow_event = LogEvent(endpoint="/checkout", method="POST", status_code=200, latency_ms=2500.0)
     res = detector.evaluate(slow_event)
     assert res.is_anomaly is True

@@ -35,6 +35,9 @@ class PatchProposal(BaseModel):
     updated_content: str
     rca: RCAReport
     mode: Literal["gemini", "mock"] = "mock"
+    patch_available: bool = True
+    fallback_reason: str | None = None
+    diff_text: str | None = None
 
 
 class VerificationResult(BaseModel):
@@ -61,14 +64,19 @@ class IncidentRecord(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     event: LogEvent
     anomaly: AnomalyResult
+    rca: RCAReport | None = None
     patch: PatchProposal | None = None
     verification: VerificationResult | None = None
     pr: PRResult | None = None
     status: Literal[
         "healthy",
         "deduplicated",
+        "needs_review",
+        "no_fix_available",
+        "patch_rejected",
         "triaged_failed",
         "verification_failed",
+        "pr_failed",
         "pr_opened",
         "verified_dry_run",
     ]

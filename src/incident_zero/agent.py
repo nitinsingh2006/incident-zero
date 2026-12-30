@@ -27,13 +27,38 @@ class RootCauseAgent:
         self.force_mock = mock_mode if mock_mode is not None else settings.effective_mock_mode
 
     def propose_patch(self, event: LogEvent, file_path: str, source_code: str) -> PatchProposal:
+        fallback_reason: str | None = None
         if not self.force_mock and self.api_key.strip():
             try:
                 return self._call_gemini(event, file_path, source_code)
             except Exception as exc:
-                logger.warning("Gemini call failed (%s); falling back to offline mock mode.", exc)
+                fallback_reason = f"Gemini failed ({exc}); fell back to offline mock mode."
+                logger.warning(fallback_reason)
 
-        return self._mock_propose(event, file_path, source_code)
+        proposal = self._mock_propose(event, file_path, source_code)
+        if fallback_reason is not None:
+            proposal.fallback_reason = fallback_reason
+        return proposal
+
+    def analyze_only(self, event: LogEvent, file_path: str, source_code: str) -> RCAReport:
+        """Produce an RCA-only report without generating a code patch (for slow 2xx requests)."""
+        if not self.force_mock and self.api_key.strip():
+            try:
+                proposal = self._call_gemini(event, file_path, source_code)
+                return proposal.rca
+            except Exception as exc:
+                logger.warning("Gemini analyze_only failed (%s); falling back to mock RCA.", exc)
+
+        return RCAReport(
+            root_cause=(
+                f"High latency ({event.latency_ms:.1f}ms) on successful {event.method} {event.endpoint} "
+                f"(HTTP {event.status_code})."
+            ),
+            severity="medium",
+            affected_file=file_path,
+            fix_summary="Investigate slow execution path or downstream I/O; no automatic code patch applied.",
+            confidence=0.6,
+        )
 
     def _call_gemini(self, event: LogEvent, file_path: str, source_code: str) -> PatchProposal:
         client = genai.Client(api_key=self.api_key)
@@ -89,26 +114,39 @@ class RootCauseAgent:
             guard = (
                 "    if payload.split_between <= 0:\n"
                 '        raise HTTPException(status_code=400, detail="split_between must be >= 1")\n'
-                "    if payload.item_id not in CATALOG:\n"
-                '        raise HTTPException(status_code=404, detail="Unknown item_id")\n'
             )
             if "if payload.split_between <= 0:" not in updated:
-                updated = updated.replace(
-                    "    unit_price = CATALOG[payload.item_id]\n",
-                    guard + "    unit_price = CATALOG[payload.item_id]\n",
-                )
+                if "    unit_price = lookup_item_price(payload.item_id)\n" in updated:
+                    updated = updated.replace(
+                        "    unit_price = lookup_item_price(payload.item_id)\n",
+                        guard + "    unit_price = lookup_item_price(payload.item_id)\n",
+                    )
+                elif "    unit_price = CATALOG[payload.item_id]\n" in updated:
+                    updated = updated.replace(
+                        "    unit_price = CATALOG[payload.item_id]\n",
+                        guard + "    unit_price = CATALOG[payload.item_id]\n",
+                    )
             root_cause = (
-                "Unhandled ZeroDivisionError in /checkout when payload.split_between == 0 "
-                "(and unguarded CATALOG lookup on unknown item_id)."
+                "Unhandled ZeroDivisionError in /checkout when payload.split_between == 0."
             )
-            fix_summary = "Validate split_between >= 1 (HTTP 400) and item_id existence (HTTP 404) before calculation."
+            fix_summary = "Validate split_between >= 1 (HTTP 400) before division."
         elif "KeyError" in err:
             if "HTTPException" not in updated:
+                if "from fastapi import FastAPI" in updated:
+                    updated = updated.replace(
+                        "from fastapi import FastAPI",
+                        "from fastapi import FastAPI, HTTPException",
+                    )
+                else:
+                    updated = "from fastapi import HTTPException\n\n" + updated
+            if "return CATALOG[item_id]" in updated and "if item_id not in CATALOG:" not in updated:
                 updated = updated.replace(
-                    "from fastapi import FastAPI",
-                    "from fastapi import FastAPI, HTTPException",
+                    "    return CATALOG[item_id]\n",
+                    "    if item_id not in CATALOG:\n"
+                    '        raise HTTPException(status_code=404, detail="Unknown item_id")\n'
+                    "    return CATALOG[item_id]\n",
                 )
-            if "if payload.item_id not in CATALOG:" not in updated:
+            elif "unit_price = CATALOG[payload.item_id]" in updated and "if payload.item_id not in CATALOG:" not in updated:
                 updated = updated.replace(
                     "    unit_price = CATALOG[payload.item_id]\n",
                     "    if payload.item_id not in CATALOG:\n"
@@ -119,7 +157,20 @@ class RootCauseAgent:
             fix_summary = "Return HTTP 404 when item_id is not present in CATALOG."
         else:
             root_cause = f"Runtime failure on {event.endpoint}: {event.error_type or 'HTTP ' + str(event.status_code)}."
-            fix_summary = "Added defensive input validation and safe error handling."
+            fix_summary = "No fix available in offline mock mode for this error."
+            return PatchProposal(
+                file_path=file_path,
+                updated_content=source_code,
+                rca=RCAReport(
+                    root_cause=root_cause,
+                    severity="high",
+                    affected_file=file_path,
+                    fix_summary=fix_summary,
+                    confidence=0.0,
+                ),
+                mode="mock",
+                patch_available=False,
+            )
 
         return PatchProposal(
             file_path=file_path,
@@ -132,4 +183,5 @@ class RootCauseAgent:
                 confidence=0.92,
             ),
             mode="mock",
+            patch_available=True,
         )

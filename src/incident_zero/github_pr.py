@@ -64,10 +64,29 @@ class GitHubPRClient:
                 ref_resp.raise_for_status()
                 base_sha = ref_resp.json()["object"]["sha"]
 
-                client.post(
+                ref_create_resp = client.post(
                     f"/repos/{self.repo}/git/refs",
                     json={"ref": f"refs/heads/{branch_name}", "sha": base_sha},
                 )
+                if ref_create_resp.status_code == 422:
+                    owner = self.repo.split("/", 1)[0]
+                    existing_prs = client.get(
+                        f"/repos/{self.repo}/pulls",
+                        params={"head": f"{owner}:{branch_name}", "state": "open"},
+                    )
+                    existing_prs.raise_for_status()
+                    prs_data = existing_prs.json()
+                    if prs_data:
+                        return PRResult(
+                            status="opened",
+                            pr_url=prs_data[0].get("html_url"),
+                            branch_name=branch_name,
+                            title=title,
+                            dry_run=False,
+                            message="Reused existing open pull request.",
+                        )
+                elif ref_create_resp.status_code >= 400:
+                    ref_create_resp.raise_for_status()
 
                 file_resp = client.get(
                     f"/repos/{self.repo}/contents/{proposal.file_path}",

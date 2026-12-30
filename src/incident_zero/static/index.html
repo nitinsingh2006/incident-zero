@@ -70,10 +70,21 @@
     const badgeColors = {
       healthy: "bg-emerald-950 text-emerald-300 border-emerald-800",
       deduplicated: "bg-sky-950 text-sky-300 border-sky-800",
+      needs_review: "bg-amber-950 text-amber-300 border-amber-800",
+      no_fix_available: "bg-slate-800 text-slate-300 border-slate-600",
+      patch_rejected: "bg-rose-950 text-rose-300 border-rose-800",
       verification_failed: "bg-rose-950 text-rose-300 border-rose-800",
+      pr_failed: "bg-rose-950 text-rose-300 border-rose-800",
       verified_dry_run: "bg-amber-950 text-amber-300 border-amber-800",
       pr_opened: "bg-violet-950 text-violet-300 border-violet-800",
     };
+
+    function escapeHtml(text) {
+      return String(text ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
 
     async function refresh() {
       const [health, metrics, incidents] = await Promise.all([
@@ -99,41 +110,59 @@
 
       list.innerHTML = incidents.map(inc => {
         const color = badgeColors[inc.status] || "bg-slate-800 text-slate-300 border-slate-700";
-        const rcaHtml = inc.patch ? `
+        const rca = inc.rca || (inc.patch ? inc.patch.rca : null);
+        const fallbackHtml = inc.patch && inc.patch.fallback_reason ? `
+          <div class="text-amber-300"><span class="text-slate-400">Fallback:</span> ${escapeHtml(inc.patch.fallback_reason)}</div>` : "";
+        const rcaHtml = rca ? `
           <div class="mt-3 bg-slate-950 border border-slate-800 rounded-lg p-3 text-xs space-y-1.5">
-            <div><span class="text-slate-400">Root Cause:</span> ${inc.patch.rca.root_cause}</div>
-            <div><span class="text-slate-400">Fix Summary:</span> ${inc.patch.rca.fix_summary}</div>
-            <div><span class="text-slate-400">Agent:</span> <span class="text-emerald-300">${inc.patch.mode}</span> · <span class="text-slate-400">Confidence:</span> ${(inc.patch.rca.confidence * 100).toFixed(0)}%</div>
+            <div><span class="text-slate-400">Root Cause:</span> ${escapeHtml(rca.root_cause)}</div>
+            <div><span class="text-slate-400">Fix Summary:</span> ${escapeHtml(rca.fix_summary)}</div>
+            <div><span class="text-slate-400">File:</span> <code>${escapeHtml(rca.affected_file)}</code> · <span class="text-slate-400">Confidence:</span> ${(rca.confidence * 100).toFixed(0)}%${inc.patch ? ` · <span class="text-slate-400">Agent:</span> <span class="text-emerald-300">${escapeHtml(inc.patch.mode)}</span>` : ""}</div>
+            ${fallbackHtml}
           </div>` : "";
+
+        const diffHtml = inc.patch && inc.patch.diff_text ? `
+          <details class="mt-2 text-xs">
+            <summary class="cursor-pointer text-slate-300 hover:text-white">View Patch Diff</summary>
+            <pre class="mt-1.5 p-3 rounded-lg bg-slate-950 border border-slate-800 overflow-x-auto text-emerald-300 font-mono">${escapeHtml(inc.patch.diff_text)}</pre>
+          </details>` : "";
+
+        const testOutHtml = inc.verification && inc.verification.pytest_output ? `
+          <details class="mt-2 text-xs">
+            <summary class="cursor-pointer text-slate-300 hover:text-white">View Sandbox Test Output</summary>
+            <pre class="mt-1.5 p-3 rounded-lg bg-slate-950 border border-slate-800 overflow-x-auto text-slate-300 font-mono">${escapeHtml(inc.verification.pytest_output)}</pre>
+          </details>` : "";
 
         const verHtml = inc.verification ? `
           <div class="mt-2 flex flex-wrap gap-3 text-xs">
-            <span class="px-2 py-1 rounded bg-slate-950 border border-slate-800">Sandbox: <strong>${inc.verification.sandbox_mode}</strong></span>
+            <span class="px-2 py-1 rounded bg-slate-950 border border-slate-800">Sandbox: <strong>${escapeHtml(inc.verification.sandbox_mode)}</strong></span>
             <span class="px-2 py-1 rounded bg-slate-950 border border-slate-800">Pytest: <strong class="${inc.verification.pytest_passed ? 'text-emerald-400' : 'text-rose-400'}">${inc.verification.pytest_passed ? 'PASSED' : 'FAILED'}</strong></span>
-            <span class="px-2 py-1 rounded bg-slate-950 border border-slate-800">HTTP Replay: <strong class="${inc.verification.replay_passed ? 'text-emerald-400' : 'text-rose-400'}">${inc.verification.replay_status_code} (${inc.verification.replay_passed ? 'FIXED' : 'FAIL'})</strong></span>
+            <span class="px-2 py-1 rounded bg-slate-950 border border-slate-800">HTTP Replay: <strong class="${inc.verification.replay_passed ? 'text-emerald-400' : 'text-rose-400'}">${inc.verification.replay_status_code ?? 'N/A'} (${inc.verification.replay_passed ? 'FIXED' : 'FAIL'})</strong></span>
           </div>` : "";
 
         const prHtml = inc.pr ? `
           <div class="mt-2 text-xs text-slate-300">
-            <strong>PR:</strong> ${inc.pr.pr_url ? `<a href="${inc.pr.pr_url}" target="_blank" class="text-violet-400 underline">${inc.pr.pr_url}</a>` : `<span class="text-amber-300">[${inc.pr.status}]</span> ${inc.pr.branch_name} — ${inc.pr.message}`}
+            <strong>PR:</strong> ${inc.pr.pr_url ? `<a href="${escapeHtml(inc.pr.pr_url)}" target="_blank" class="text-violet-400 underline">${escapeHtml(inc.pr.pr_url)}</a>` : `<span class="text-amber-300">[${escapeHtml(inc.pr.status)}]</span> ${escapeHtml(inc.pr.branch_name)} — ${escapeHtml(inc.pr.message)}`}
           </div>` : "";
 
         return `
           <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-2.5">
-                <span class="text-xs font-mono text-slate-400">#${inc.id}</span>
-                <span class="font-mono text-sm font-semibold">${inc.event.method} ${inc.event.endpoint}</span>
+                <span class="text-xs font-mono text-slate-400">#${escapeHtml(inc.id)}</span>
+                <span class="font-mono text-sm font-semibold">${escapeHtml(inc.event.method)} ${escapeHtml(inc.event.endpoint)}</span>
                 <span class="text-xs px-2 py-0.5 rounded bg-slate-800">HTTP ${inc.event.status_code}</span>
                 <span class="text-xs text-slate-400">${inc.event.latency_ms.toFixed(1)} ms</span>
               </div>
-              <span class="text-xs px-2.5 py-1 rounded-full border ${color}">${inc.status}</span>
+              <span class="text-xs px-2.5 py-1 rounded-full border ${color}">${escapeHtml(inc.status)}</span>
             </div>
             <div class="text-xs text-slate-400 mt-2">
-              ML Detector: ${inc.anomaly.reason} (score: ${inc.anomaly.anomaly_score}, sig: <code>${inc.anomaly.error_signature}</code>)
+              ML Detector: ${escapeHtml(inc.anomaly.reason)} (score: ${inc.anomaly.anomaly_score}, sig: <code>${escapeHtml(inc.anomaly.error_signature)}</code>)
             </div>
             ${rcaHtml}
+            ${diffHtml}
             ${verHtml}
+            ${testOutHtml}
             ${prHtml}
           </div>`;
       }).join("");
