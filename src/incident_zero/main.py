@@ -47,7 +47,7 @@ def metrics() -> dict[str, int | float]:
 
 @app.get("/incidents")
 def list_incidents() -> list[IncidentRecord]:
-    return list(reversed(pipeline.incidents))
+    return list(reversed(pipeline.list_incidents()))
 
 
 def verify_ingest_api_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
@@ -113,7 +113,5 @@ def demo_trigger_bug() -> IncidentRecord:
 
 @app.post("/demo/reset", dependencies=[Depends(require_demo_enabled)])
 def demo_reset() -> dict[str, str]:
-    pipeline.incidents.clear()
-    pipeline.total_events = 0
-    pipeline.detector.reset_cooldown()
+    pipeline.clear()
     return {"status": "reset"}

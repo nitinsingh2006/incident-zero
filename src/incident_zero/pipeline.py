@@ -1,3 +1,4 @@
+import difflib
 import re
 import uuid
 from pathlib import Path
@@ -8,6 +9,7 @@ from incident_zero.detector import AnomalyDetector
 from incident_zero.github_pr import GitHubPRClient
 from incident_zero.models import IncidentRecord, LogEvent
 from incident_zero.sandbox import SandboxVerifier
+from incident_zero.storage import IncidentStore
 
 
 class IncidentPipeline:
@@ -22,6 +24,7 @@ class IncidentPipeline:
         project_root: Path | None = None,
         target_service_dir: str | None = None,
         default_target_file: str | None = None,
+        store: IncidentStore | None = None,
     ) -> None:
         self.detector = detector or AnomalyDetector(cooldown_seconds=settings.cooldown_seconds)
         self.agent = agent or RootCauseAgent()
@@ -30,8 +33,7 @@ class IncidentPipeline:
         self.project_root = project_root or settings.project_root
         self.target_service_dir = target_service_dir or settings.target_service_dir
         self.default_target_file = default_target_file or settings.target_file_rel
-        self.incidents: list[IncidentRecord] = []
-        self.total_events: int = 0
+        self.store = store or IncidentStore(self.project_root / settings.sqlite_db_path)
 
     def _resolve_target_file(self, traceback_text: str | None) -> str:
         """Pick the innermost file from the traceback inside the configured service folder."""
@@ -50,30 +52,40 @@ class IncidentPipeline:
                     return resolved.relative_to(self.project_root.resolve()).as_posix()
         return self.default_target_file
 
+    def _save_and_return(self, record: IncidentRecord) -> IncidentRecord:
+        self.store.save(record)
+        return record
+
+    def list_incidents(self) -> list[IncidentRecord]:
+        return self.store.list_all()
+
+    def clear(self) -> None:
+        self.store.clear()
+        self.detector.reset_cooldown()
+
     def process_event(self, event: LogEvent) -> IncidentRecord:
-        self.total_events += 1
         anomaly = self.detector.evaluate(event)
         incident_id = uuid.uuid4().hex[:8]
 
         if not anomaly.is_anomaly:
-            record = IncidentRecord(
-                id=incident_id,
-                event=event,
-                anomaly=anomaly,
-                status="healthy",
+            return self._save_and_return(
+                IncidentRecord(
+                    id=incident_id,
+                    event=event,
+                    anomaly=anomaly,
+                    status="healthy",
+                )
             )
-            self.incidents.append(record)
-            return record
 
         if anomaly.deduplicated:
-            record = IncidentRecord(
-                id=incident_id,
-                event=event,
-                anomaly=anomaly,
-                status="deduplicated",
+            return self._save_and_return(
+                IncidentRecord(
+                    id=incident_id,
+                    event=event,
+                    anomaly=anomaly,
+                    status="deduplicated",
+                )
             )
-            self.incidents.append(record)
-            return record
 
         target_file_rel = self._resolve_target_file(event.traceback)
         target_path = self.project_root / target_file_rel
@@ -84,56 +96,65 @@ class IncidentPipeline:
         )
         if is_slow_success:
             rca = self.agent.analyze_only(event, target_file_rel, source_code)
-            record = IncidentRecord(
-                id=incident_id,
-                event=event,
-                anomaly=anomaly,
-                rca=rca,
-                status="needs_review",
+            return self._save_and_return(
+                IncidentRecord(
+                    id=incident_id,
+                    event=event,
+                    anomaly=anomaly,
+                    rca=rca,
+                    status="needs_review",
+                )
             )
-            self.incidents.append(record)
-            return record
 
         proposal = self.agent.propose_patch(event, target_file_rel, source_code)
+        if proposal.patch_available and proposal.updated_content != source_code:
+            proposal.diff_text = "".join(
+                difflib.unified_diff(
+                    source_code.splitlines(keepends=True),
+                    proposal.updated_content.splitlines(keepends=True),
+                    fromfile=f"a/{target_file_rel}",
+                    tofile=f"b/{target_file_rel}",
+                )
+            )
 
         if not proposal.patch_available:
-            record = IncidentRecord(
-                id=incident_id,
-                event=event,
-                anomaly=anomaly,
-                rca=proposal.rca,
-                patch=proposal,
-                status="no_fix_available",
+            return self._save_and_return(
+                IncidentRecord(
+                    id=incident_id,
+                    event=event,
+                    anomaly=anomaly,
+                    rca=proposal.rca,
+                    patch=proposal,
+                    status="no_fix_available",
+                )
             )
-            self.incidents.append(record)
-            return record
 
         if proposal.updated_content.strip() == source_code.strip():
-            record = IncidentRecord(
-                id=incident_id,
-                event=event,
-                anomaly=anomaly,
-                rca=proposal.rca,
-                patch=proposal,
-                status="patch_rejected",
+            return self._save_and_return(
+                IncidentRecord(
+                    id=incident_id,
+                    event=event,
+                    anomaly=anomaly,
+                    rca=proposal.rca,
+                    patch=proposal,
+                    status="patch_rejected",
+                )
             )
-            self.incidents.append(record)
-            return record
 
         verification = self.sandbox.verify(event, proposal)
 
         if not verification.passed:
-            record = IncidentRecord(
-                id=incident_id,
-                event=event,
-                anomaly=anomaly,
-                rca=proposal.rca,
-                patch=proposal,
-                verification=verification,
-                status="verification_failed",
+            return self._save_and_return(
+                IncidentRecord(
+                    id=incident_id,
+                    event=event,
+                    anomaly=anomaly,
+                    rca=proposal.rca,
+                    patch=proposal,
+                    verification=verification,
+                    status="verification_failed",
+                )
             )
-            self.incidents.append(record)
-            return record
 
         pr_result = self.pr_client.create_fix_pr(anomaly.error_signature, proposal, verification)
         if pr_result.status == "opened":
@@ -143,26 +164,27 @@ class IncidentPipeline:
         else:
             status = "verified_dry_run"
 
-        record = IncidentRecord(
-            id=incident_id,
-            event=event,
-            anomaly=anomaly,
-            rca=proposal.rca,
-            patch=proposal,
-            verification=verification,
-            pr=pr_result,
-            status=status,
+        return self._save_and_return(
+            IncidentRecord(
+                id=incident_id,
+                event=event,
+                anomaly=anomaly,
+                rca=proposal.rca,
+                patch=proposal,
+                verification=verification,
+                pr=pr_result,
+                status=status,
+            )
         )
-        self.incidents.append(record)
-        return record
 
     def get_metrics(self) -> dict[str, int | float]:
-        anomalies = sum(1 for i in self.incidents if i.anomaly.is_anomaly)
-        deduplicated = sum(1 for i in self.incidents if i.status == "deduplicated")
-        verified = sum(1 for i in self.incidents if i.verification and i.verification.passed)
-        prs_opened = sum(1 for i in self.incidents if i.status == "pr_opened")
+        incidents = self.store.list_all()
+        anomalies = sum(1 for i in incidents if i.anomaly.is_anomaly)
+        deduplicated = sum(1 for i in incidents if i.status == "deduplicated")
+        verified = sum(1 for i in incidents if i.verification and i.verification.passed)
+        prs_opened = sum(1 for i in incidents if i.status == "pr_opened")
         return {
-            "total_events": self.total_events,
+            "total_events": len(incidents),
             "anomalies_detected": anomalies,
             "deduplicated_suppressed": deduplicated,
             "sandbox_verified_fixes": verified,

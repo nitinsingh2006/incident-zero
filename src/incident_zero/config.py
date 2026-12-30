@@ -20,6 +20,7 @@ class Settings(BaseSettings):
 
     ingest_api_key: str = ""
     enable_demo_endpoints: bool = True
+    sqlite_db_path: str = "incident_zero.db"
 
     project_root: Path = Path(__file__).resolve().parents[2]
     target_service_dir: str = "demo_service"
