@@ -1,8 +1,32 @@
-# Project Report: IncidentZero
+<div align="center">
 
-**Project Title:** IncidentZero — Autonomous Self-Healing SRE Agent  
-**Author:** Nitin Singh  
-**Course:** Applied AI and Machine Learning (4-Day Bootcamp Capstone)  
+# PROJECT REPORT
+
+## **IncidentZero: Autonomous Self-Healing SRE Agent**
+### *ML Anomaly Detection · LLM Root-Cause Analysis · Sandboxed Verification · GitHub PR Automation*
+
+---
+
+**Submitted For:** ECS V SEM — SIG Applied AI & Machine Learning (Bootcamp Capstone)  
+**Date:** December 30, 2026  
+
+---
+
+### Team Members
+
+| S.No. | Name | Enrollment No. |
+|---|---|---|
+| 1 | **Nitin Singh** | `0818ES241039` |
+| 2 | **Rohit Kumar** | `0818ES241057` |
+| 3 | **Abhijeet Verma** | `0818ES241003` |
+
+---
+
+### Project Links
+- **GitHub Repository:** https://github.com/nitinsingh2006/incident-zero
+- **Live Verified Automated PR:** https://github.com/nitinsingh2006/incident-zero/pull/2
+
+</div>
 
 ---
 
