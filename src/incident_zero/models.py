@@ -35,6 +35,7 @@ class PatchProposal(BaseModel):
     updated_content: str
     rca: RCAReport
     mode: Literal["gemini", "mock"] = "mock"
+    patch_available: bool = True
 
 
 class VerificationResult(BaseModel):
@@ -69,6 +70,7 @@ class IncidentRecord(BaseModel):
         "healthy",
         "deduplicated",
         "needs_review",
+        "no_fix_available",
         "patch_rejected",
         "triaged_failed",
         "verification_failed",

@@ -96,6 +96,18 @@ class IncidentPipeline:
 
         proposal = self.agent.propose_patch(event, target_file_rel, source_code)
 
+        if not proposal.patch_available:
+            record = IncidentRecord(
+                id=incident_id,
+                event=event,
+                anomaly=anomaly,
+                rca=proposal.rca,
+                patch=proposal,
+                status="no_fix_available",
+            )
+            self.incidents.append(record)
+            return record
+
         if proposal.updated_content.strip() == source_code.strip():
             record = IncidentRecord(
                 id=incident_id,

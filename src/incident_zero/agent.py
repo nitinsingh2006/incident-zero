@@ -152,7 +152,20 @@ class RootCauseAgent:
             fix_summary = "Return HTTP 404 when item_id is not present in CATALOG."
         else:
             root_cause = f"Runtime failure on {event.endpoint}: {event.error_type or 'HTTP ' + str(event.status_code)}."
-            fix_summary = "Added defensive input validation and safe error handling."
+            fix_summary = "No fix available in offline mock mode for this error."
+            return PatchProposal(
+                file_path=file_path,
+                updated_content=source_code,
+                rca=RCAReport(
+                    root_cause=root_cause,
+                    severity="high",
+                    affected_file=file_path,
+                    fix_summary=fix_summary,
+                    confidence=0.0,
+                ),
+                mode="mock",
+                patch_available=False,
+            )
 
         return PatchProposal(
             file_path=file_path,
@@ -165,4 +178,5 @@ class RootCauseAgent:
                 confidence=0.92,
             ),
             mode="mock",
+            patch_available=True,
         )
