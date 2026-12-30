@@ -8,79 +8,35 @@
 
 ## 1. Problem Statement
 
-Modern web applications run 24/7, and even small bugs (like dividing by zero or missing input checks) can crash an API with `500 Internal Server Error`.  
-Normally, developers must manually read logs, find the bug, write a fix, run tests, and create a Pull Request. This wastes engineering time and increases downtime.
+Production web APIs suffer from unexpected runtime exceptions (such as `ZeroDivisionError` or `KeyError`) and latency spikes. Engineers must manually inspect logs, locate the faulty file from the traceback, write a fix, run tests, and open a Pull Request. Naive AI bots risk executing untrusted code on the host or burning API quota during error storms.
 
-**Goal:** Build an automated system that detects runtime failures, finds the root cause using AI, proves the fix works in an isolated sandbox, and prepares a safe GitHub Pull Request for human approval.
-
----
-
-## 2. Solution Overview
-
-**IncidentZero** monitors incoming API traffic and handles failures in 4 automated steps:
-
-1. **Detect (Machine Learning):** Every incoming log event is checked by an `IsolationForest` model (`scikit-learn`). Healthy requests are logged with zero LLM cost. Duplicate errors within a 60-second cooldown window are suppressed.
-2. **Diagnose (Generative AI):** For new anomalies, an AI agent (Google Gemini, with automatic offline Mock Mode fallback) reads the error traceback and source code to generate a structured Root Cause Analysis (RCA) and code patch.
-3. **Verify (Isolated Sandbox):** The proposed patch is copied into a clean temporary directory (or Docker container). The system runs the existing `pytest` suite and replays the exact failing HTTP request to verify the bug is fixed.
-4. **Deliver (Human-in-the-Loop PR):** Only after all tests pass does IncidentZero open a GitHub Pull Request containing the RCA, test results, and code diff.
+**Goal:** Build a self-healing SRE control plane that detects anomalies per endpoint using Machine Learning, diagnoses root causes with Gemini (with honest offline fallback), verifies patches inside an isolated sandbox, persists incidents in SQLite, and opens a GitHub Pull Request for human approval.
 
 ---
 
-## 3. System Architecture
+## 2. System Architecture
 
-```mermaid
-flowchart TD
-    A["Demo Microservice (/checkout)"] -->|LogEvent| B["FastAPI Control Plane (/ingest)"]
-    B --> C["ML Anomaly Detector (IsolationForest)"]
-    C -->|Healthy| D["Store Metrics"]
-    C -->|Duplicate in 60s| E["Suppress (Cost Control)"]
-    C -->|New Anomaly| F["Root-Cause Agent (Gemini / Mock)"]
-    F --> G["Sandbox Verifier (pytest + Replay)"]
-    G -->|Failed| H["Reject Patch"]
-    G -->|Passed| I["GitHub PR Client (Human Approval)"]
-```
+1. **Capture (`middleware.py` & `/ingest`):** `IncidentCaptureMiddleware` records real request latency, exceptions, and `traceback.format_exc()` in a background thread. `/ingest` is protected by `X-API-Key` (`INGEST_API_KEY`), and `/demo/*` endpoints can be disabled via `ENABLE_DEMO_ENDPOINTS=false`.
+2. **Detect (`detector.py`):** Uses a `500ms` latency threshold during warm-up (`20` healthy samples per endpoint) and then trains a per-endpoint `IsolationForest` on real traffic. Duplicate error signatures within `60s` are suppressed (`deduplicated`).
+3. **Route & Diagnose (`pipeline.py` & `agent.py`):**
+   - Slow `2xx` requests return RCA only (`needs_review`).
+   - Failures resolve the innermost traceback file restricted to `TARGET_SERVICE_DIR` (proven with bugs in both `demo_service/app.py` and `demo_service/pricing.py`).
+   - Uses `gemini-3.5-flash-lite` with Pydantic structured output; if Gemini fails, surfaces `fallback_reason` and falls back to mock mode. Unknown errors in mock mode report `no_fix_available` with `0.0` confidence. No-op patches are rejected (`patch_rejected`).
+4. **Verify (`sandbox.py`):** Runs both `pytest` and HTTP request replay inside `Dockerfile.sandbox` (`--network none`, `--cap-drop ALL`, timeouts, no secrets). LLM-generated patches are never executed without Docker. Mock demos run in a clean-environment subprocess.
+5. **Deliver & Persist (`github_pr.py` & `storage.py`):** Reuses existing branches/PRs when present, sets `pr_failed` on GitHub API errors, and stores all `IncidentRecord` entries in SQLite (`incident_zero.db`) for the Live Dashboard (`static/index.html`).
 
 ---
 
-## 4. AI & Engineering Concepts Applied
+## 3. Verification Results
 
-This project combines all 4 days of the Applied AI & ML bootcamp:
-
-| Bootcamp Day | Concepts Used in IncidentZero |
-|---|---|
-| **Day 1: AI & ML Foundations** | `scikit-learn` (`IsolationForest`) trained on baseline latency and status-code features; `numpy` feature extraction. |
-| **Day 2: Modern AI & Responsible AI** | Google Gemini LLM integration (`google-genai`), structured JSON output, cost control via ML pre-filtering, and safe Human-in-the-Loop guardrails. |
-| **Day 3: AI App Engineering** | Modular FastAPI backend, strict `pydantic` data validation, automated Mock Mode fallback, and clean agent orchestration. |
-| **Day 4: Deploy, Test & Monitor** | 10 automated `pytest` tests, `Dockerfile`, `docker-compose.yml`, GitHub Actions CI (`.github/workflows/ci.yml`), `/health` & `/metrics` endpoints, and a live web dashboard. |
-
----
-
-## 5. Testing & Verification Results
-
-All core components are tested automatically via `pytest`:
-
-- **Detector Tests (`tests/test_detector.py`):** Verifies healthy traffic passes, `500` errors trigger alerts, latency outliers are caught by `IsolationForest`, and duplicate errors are suppressed during cooldown.
-- **Agent & Sandbox Tests (`tests/test_agent_and_sandbox.py`):** Verifies the agent fixes a real `ZeroDivisionError` in `demo_service/app.py`, passes all existing tests, changes the replayed request from HTTP `500` to HTTP `400`, and rejects invalid syntax patches.
-- **API End-to-End Tests (`tests/test_api.py`):** Verifies `/health`, `/metrics`, `/demo/trigger-healthy`, and `/demo/trigger-bug`.
-- **Target Microservice Tests (`demo_service/tests/test_app.py`):** Ensures existing valid endpoints continue working without regression.
-
-**Test Run Result:** `10 passed` in offline mock mode (repeatable, fast, and free in CI).
-
----
-
-## 6. Live Demo Walkthrough
-
-1. Start the server and open `http://localhost:8000`.
-2. Show `/health` and the Live SRE Dashboard (all counters at `0`).
-3. Click **Simulate Healthy Request** → ML detector marks it `healthy` (no LLM call).
-4. Click **Trigger Production Bug** → triggers `ZeroDivisionError` (`split_between=0`) → ML flags anomaly → Agent generates RCA & fix → Sandbox runs `pytest` + replays request (`HTTP 400 FIXED`) → PR preview/PR created.
-5. Click **Trigger Production Bug** a second time → shows `deduplicated` status (proving cost-control cooldown).
-6. Show green CI checks on GitHub Actions.
-
----
-
-## 7. Limitations & Future Improvements
-
-- **Current Scope:** Designed for single-service Python/FastAPI repositories using `pytest`.
-- **In-Memory State:** Incident records and cooldown timers reset on server restart; a production version would use PostgreSQL and Redis.
-- **Future Work:** Add multi-language support, Slack/Discord alert notifications, and full Kubernetes/OpenTelemetry log ingestion.
+Running `pytest -v` passes **33 tests** across:
+- `tests/test_detector.py` & `tests/test_per_endpoint_ml.py` (warm-up threshold, per-endpoint `IsolationForest`, cooldown)
+- `tests/test_middleware.py` (real background exception/traceback/latency capture, no hardcoded traceback)
+- `tests/test_traceback_routing.py` (innermost file routing, path-traversal guard, second bug in `demo_service/pricing.py`)
+- `tests/test_pipeline_guards.py` & `tests/test_mock_and_gemini.py` (no-op patch rejection, slow 2xx `needs_review`, `no_fix_available`, `gemini-3.5-flash-lite`, fallback reason)
+- `tests/test_sandbox_security.py` (LLM code blocked without Docker, `--network none` for both pytest & replay, clean-env subprocess)
+- `tests/test_security_flags.py` (`/ingest` `X-API-Key`, `ENABLE_DEMO_ENDPOINTS=false`)
+- `tests/test_github_pr.py` (existing branch/PR reuse, `pr_failed` on API error)
+- `tests/test_storage_and_dashboard.py` (SQLite persistence, unified diff, dashboard UI elements)
+- `tests/test_docker_config.py` (no forced `MOCK_MODE`, compose without `.env`)
+- `tests/test_api.py` & `demo_service/tests/test_app.py` (end-to-end API and demo service tests)

@@ -1,19 +1,7 @@
 # IncidentZero — Self-Healing SRE Agent
 
-**IncidentZero** is an AI-powered backend monitoring and auto-fixing tool for Python (FastAPI) web applications.  
-When a live service crashes or slows down, IncidentZero automatically detects the problem, finds the root cause, tests a fix in a safe sandbox, and opens a GitHub Pull Request for human approval.
-
----
-
-## Why This Project?
-
-In real software teams, when a server throws a `500` error at 2:00 AM:
-1. An engineer has to wake up and read the error logs.
-2. Find the broken line of code.
-3. Write a fix and run tests to make sure nothing else broke.
-4. Open a Pull Request on GitHub.
-
-**IncidentZero automates steps 1 to 4**, while keeping a **Human-in-the-Loop** before anything is merged into production.
+**IncidentZero** is a FastAPI-based self-healing SRE control plane for Python/FastAPI microservices.  
+It monitors service traffic, detects anomalies using per-endpoint Machine Learning, diagnoses root causes with Gemini (or offline mock mode), verifies patches in an isolated sandbox, and opens a GitHub Pull Request for human approval.
 
 ---
 
@@ -21,25 +9,34 @@ In real software teams, when a server throws a `500` error at 2:00 AM:
 
 ```mermaid
 flowchart LR
-    A["App Traffic / Logs"] --> B["ML Anomaly Detector (IsolationForest)"]
-    B -- "Normal Traffic" --> C["Record Metrics (Zero LLM Cost)"]
-    B -- "Repeat Error (Cooldown)" --> D["Suppressed (Saves API Cost)"]
-    B -- "New Bug Detected" --> E["AI Agent (Gemini + Pydantic)"]
-    E --> F["Safe Sandbox (pytest + Request Replay)"]
-    F -- "Tests Failed" --> G["Reject Fix"]
-    F -- "Tests + Replay Passed" --> H["Open GitHub Pull Request"]
+    A["Service Middleware / /ingest"] --> B["Per-Endpoint ML Detector (Threshold -> IsolationForest)"]
+    B -- "Healthy" --> C["Persist to SQLite (Zero LLM Cost)"]
+    B -- "Repeat Error (Cooldown)" --> D["Suppressed (Zero LLM Cost)"]
+    B -- "Slow 2xx Request" --> E["RCA Only -> needs_review"]
+    B -- "New Failure" --> F["Traceback File Router + RCA Agent (gemini-3.5-flash-lite / Mock)"]
+    F -- "No Fix / No-Op Patch" --> G["no_fix_available / patch_rejected"]
+    F -- "Code Patch" --> H["Sandbox Verifier (pytest + HTTP Replay)"]
+    H -- "Failed" --> I["verification_failed"]
+    H -- "Passed" --> J["GitHub PR Client (pr_opened / pr_failed / verified_dry_run)"]
 ```
 
 ---
 
-## Key Features
+## Verified Features
 
-- **ML Anomaly Detection (`scikit-learn`):** Uses `IsolationForest` to spot slow requests and server errors without calling an LLM on healthy traffic.
-- **Duplicate Protection (Cooldown):** If the same bug happens 100 times in a minute, the AI agent runs only **once** during the cooldown window.
-- **Structured AI Diagnosis (`google-genai` + `pydantic`):** Produces a clear Root Cause Analysis (RCA) report, severity level, and code fix. Includes an automatic **Mock Mode** so everything works offline without an API key.
-- **Safe Sandbox Testing:** Never edits live code directly. Copies the service into an isolated temporary folder (or Docker container), applies the fix, runs `pytest`, and replays the exact failing HTTP request.
-- **GitHub PR Automation:** Opens a new branch and Pull Request with the RCA report and test proof.
-- **Live Web Dashboard:** View live metrics, anomalies, and fixes in your browser.
+- **Per-Endpoint ML Anomaly Detection (`scikit-learn`):** Uses a latency threshold (`500ms` default) during warm-up (`20` healthy samples per endpoint) and then trains a per-endpoint `IsolationForest` on real traffic.
+- **Duplicate Protection (Cooldown):** Suppresses repeated identical error signatures within `COOLDOWN_SECONDS` (default `60s`).
+- **Real Exception Middleware (`IncidentCaptureMiddleware`):** Captures actual latency, exception types, and `traceback.format_exc()` in a background thread without blocking responses.
+- **Safe Traceback File Routing:** Picks the innermost traceback file inside `TARGET_SERVICE_DIR` (preventing path traversal or editing files outside the configured service).
+- **Root-Cause & Patch Agent (`google-genai` + `pydantic`):** Uses `gemini-3.5-flash-lite` with structured JSON output. If Gemini is unconfigured or fails, it surfaces `fallback_reason` and falls back to offline mock mode. Unknown errors in mock mode return `no_fix_available` with `0.0` confidence.
+- **Pipeline Guards:** Slow `2xx` requests become `needs_review` (RCA only, no code patch). Patches that make no code changes are rejected (`patch_rejected`).
+- **Isolated Sandbox (`Docker` / Clean-Env Mock Subprocess):**
+  - Runs **both** `pytest` and HTTP request replay inside a prebuilt Docker image (`Dockerfile.sandbox`, `--network none`, `--cap-drop ALL`, memory/CPU limits, timeouts, no secrets).
+  - **Refuses to execute LLM-generated (`gemini`) patches if Docker is unavailable.**
+  - Offline mock demos can run in a clean-environment subprocess (with `GEMINI_API_KEY` and `GITHUB_TOKEN` stripped).
+- **Security Controls:** `/ingest` requires an `X-API-Key` header matching `INGEST_API_KEY`, and `/demo/*` endpoints can be disabled via `ENABLE_DEMO_ENDPOINTS=false`.
+- **GitHub PR Automation:** Handles existing branches/open PRs and marks API failures as `pr_failed` (never falsely reporting `verified_dry_run`).
+- **SQLite Persistence & Live Dashboard:** Stores all incidents in SQLite (`incident_zero.db`) and displays RCA, unified diff, `pytest` output, fallback reasons, and status in the web UI.
 
 ---
 
@@ -48,21 +45,23 @@ flowchart LR
 ```text
 incident-zero/
 ├── src/incident_zero/
-│   ├── main.py          # FastAPI server and API endpoints
-│   ├── detector.py      # IsolationForest ML detector + cooldown logic
-│   ├── agent.py         # Gemini AI + offline Mock Mode RCA & patch generator
-│   ├── sandbox.py       # Isolated sandbox runner (pytest + HTTP replay)
-│   ├── github_pr.py     # GitHub Pull Request automation
-│   ├── pipeline.py      # Connects all steps together
-│   ├── models.py        # Pydantic data models
-│   ├── config.py        # Settings loaded from .env
+│   ├── main.py           # FastAPI control plane, API key & demo flags
+│   ├── middleware.py     # Real exception, traceback, and latency capture
+│   ├── detector.py       # Per-endpoint warm-up threshold + IsolationForest + cooldown
+│   ├── agent.py          # Gemini (gemini-3.5-flash-lite) + honest mock fallback
+│   ├── sandbox.py        # Docker (--network none) & clean-env subprocess verifier
+│   ├── github_pr.py      # GitHub branch/PR automation with error handling
+│   ├── pipeline.py       # Orchestrator + traceback routing + unified diff
+│   ├── storage.py        # SQLite persistence
+│   ├── models.py         # Pydantic schemas
+│   ├── config.py         # Settings loaded from .env
 │   └── static/index.html # Live SRE Dashboard UI
-├── demo_service/        # Sample FastAPI Checkout API with an edge-case bug
-├── tests/               # Automated pytest test suite
-├── Dockerfile           # Container setup
-├── docker-compose.yml   # Easy local container run
-├── REPORT.md            # Detailed project report for evaluation/demo
-└── .github/workflows/ci.yml # GitHub Actions CI pipeline
+├── demo_service/         # Sample FastAPI Checkout API (bugs in app.py and pricing.py)
+├── tests/                # 33-test pytest suite
+├── Dockerfile            # Control plane container (does not force MOCK_MODE)
+├── Dockerfile.sandbox    # Prebuilt offline sandbox image (fastapi, httpx, pytest)
+├── docker-compose.yml    # Works with or without .env
+└── .github/workflows/ci.yml
 ```
 
 ---
@@ -70,42 +69,39 @@ incident-zero/
 ## How to Run Locally
 
 ```bash
-# 1. Go to the project folder
 cd ~/incident-zero
-
-# 2. Create and activate virtual environment
 python -m venv .venv
 source .venv/bin/activate
-
-# 3. Install packages
 pip install -r requirements.txt
 
-# 4. (Optional) Copy .env.example to .env and add your GEMINI_API_KEY and GITHUB_TOKEN
+# Optional: configure GEMINI_API_KEY, GITHUB_TOKEN, GITHUB_REPO, INGEST_API_KEY
 cp .env.example .env
 
-# 5. Start the server
 PYTHONPATH=src:. uvicorn incident_zero.main:app --reload
 ```
 
-Open **http://localhost:8000** in your browser and click **Trigger Production Bug** to watch the full self-healing flow in action.
+Open **http://localhost:8000** in your browser.
 
-### Run Tests
+### Build Sandbox Image & Run Tests
 
 ```bash
+# Build prebuilt sandbox image (when Docker daemon is running)
+docker build -f Dockerfile.sandbox -t incident-zero-sandbox:latest .
+
+# Run full test suite (33 tests)
 pytest -v
 ```
 
-### Run with Docker
+### Run with Docker Compose (works without `.env`)
 
 ```bash
-docker build -t incident-zero .
-docker run -p 8000:8000 incident-zero
+docker compose up --build
 ```
 
 ---
 
 ## Known Limitations
 
-- Currently built for **Python / FastAPI** services that use `pytest`.
-- Stores incident history in memory (for multi-server production, this should be moved to PostgreSQL or Redis).
-- Free cloud hosting platforms block Docker-inside-Docker, so the cloud setup uses an isolated subprocess sandbox by default (`USE_DOCKER_SANDBOX=false`), while local machines can enable full Docker sandboxing (`USE_DOCKER_SANDBOX=true`).
+- Targets Python/FastAPI services with `pytest` suites.
+- SQLite is single-node; multi-replica deployments should switch to PostgreSQL + Redis.
+- Executing real LLM-generated patches requires a running Docker daemon (`USE_DOCKER_SANDBOX=true`).
