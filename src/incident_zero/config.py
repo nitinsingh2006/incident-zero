@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     sandbox_docker_image: str = "incident-zero-sandbox:latest"
     sandbox_timeout_seconds: int = 30
 
+    ingest_api_key: str = ""
+    enable_demo_endpoints: bool = True
+
     project_root: Path = Path(__file__).resolve().parents[2]
     target_service_dir: str = "demo_service"
     target_file_rel: str = "demo_service/app.py"
