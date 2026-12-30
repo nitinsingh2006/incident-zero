@@ -136,7 +136,12 @@ class IncidentPipeline:
             return record
 
         pr_result = self.pr_client.create_fix_pr(anomaly.error_signature, proposal, verification)
-        status = "pr_opened" if pr_result.status == "opened" else "verified_dry_run"
+        if pr_result.status == "opened":
+            status = "pr_opened"
+        elif pr_result.status == "error":
+            status = "pr_failed"
+        else:
+            status = "verified_dry_run"
 
         record = IncidentRecord(
             id=incident_id,

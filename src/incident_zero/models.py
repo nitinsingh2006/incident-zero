@@ -75,6 +75,7 @@ class IncidentRecord(BaseModel):
         "patch_rejected",
         "triaged_failed",
         "verification_failed",
+        "pr_failed",
         "pr_opened",
         "verified_dry_run",
     ]
