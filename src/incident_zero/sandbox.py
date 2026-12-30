@@ -44,6 +44,7 @@ class SandboxVerifier:
 
         with tempfile.TemporaryDirectory(prefix="incident_zero_sandbox_") as tmp_dir:
             sandbox_root = Path(tmp_dir)
+            os.chmod(sandbox_root, 0o755)
             src_service = self.project_root / self.target_service_dir
             dst_service = sandbox_root / self.target_service_dir
             shutil.copytree(src_service, dst_service)
@@ -134,7 +135,7 @@ class SandboxVerifier:
         )
 
     def _docker_base_cmd(self, sandbox_root: Path) -> list[str]:
-        return [
+        cmd = [
             "docker",
             "run",
             "--rm",
@@ -146,21 +147,30 @@ class SandboxVerifier:
             "512m",
             "--cpus",
             "1",
-            "-v",
-            f"{sandbox_root}:/workspace",
-            "-w",
-            "/workspace",
-            "-e",
-            "PYTHONPATH=/workspace",
-            settings.sandbox_docker_image,
         ]
+        if hasattr(os, "getuid"):
+            cmd.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
+        cmd.extend(
+            [
+                "-v",
+                f"{sandbox_root}:/workspace",
+                "-w",
+                "/workspace",
+                "-e",
+                "PYTHONPATH=/workspace",
+                "-e",
+                "PYTHONDONTWRITEBYTECODE=1",
+                settings.sandbox_docker_image,
+            ]
+        )
+        return cmd
 
     def _run_in_docker(self, sandbox_root: Path, event: LogEvent) -> VerificationResult:
         base_cmd = self._docker_base_cmd(sandbox_root)
         timeout = settings.sandbox_timeout_seconds
         try:
             pytest_proc = subprocess.run(
-                base_cmd + ["python", "-m", "pytest", "-q", self.target_test_rel],
+                base_cmd + ["python", "-m", "pytest", "-q", "-o", "cache_dir=/tmp/pytest_cache", self.target_test_rel],
                 capture_output=True,
                 text=True,
                 timeout=timeout,
