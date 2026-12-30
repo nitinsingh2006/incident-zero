@@ -61,12 +61,15 @@ class IncidentRecord(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     event: LogEvent
     anomaly: AnomalyResult
+    rca: RCAReport | None = None
     patch: PatchProposal | None = None
     verification: VerificationResult | None = None
     pr: PRResult | None = None
     status: Literal[
         "healthy",
         "deduplicated",
+        "needs_review",
+        "patch_rejected",
         "triaged_failed",
         "verification_failed",
         "pr_opened",

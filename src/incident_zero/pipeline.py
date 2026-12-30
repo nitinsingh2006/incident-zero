@@ -56,7 +56,35 @@ class IncidentPipeline:
         target_path = self.project_root / settings.target_file_rel
         source_code = target_path.read_text(encoding="utf-8")
 
+        is_slow_success = (
+            event.status_code < 400 and not event.error_type and not event.traceback
+        )
+        if is_slow_success:
+            rca = self.agent.analyze_only(event, settings.target_file_rel, source_code)
+            record = IncidentRecord(
+                id=incident_id,
+                event=event,
+                anomaly=anomaly,
+                rca=rca,
+                status="needs_review",
+            )
+            self.incidents.append(record)
+            return record
+
         proposal = self.agent.propose_patch(event, settings.target_file_rel, source_code)
+
+        if proposal.updated_content.strip() == source_code.strip():
+            record = IncidentRecord(
+                id=incident_id,
+                event=event,
+                anomaly=anomaly,
+                rca=proposal.rca,
+                patch=proposal,
+                status="patch_rejected",
+            )
+            self.incidents.append(record)
+            return record
+
         verification = self.sandbox.verify(event, proposal)
 
         if not verification.passed:
@@ -64,6 +92,7 @@ class IncidentPipeline:
                 id=incident_id,
                 event=event,
                 anomaly=anomaly,
+                rca=proposal.rca,
                 patch=proposal,
                 verification=verification,
                 status="verification_failed",
@@ -78,6 +107,7 @@ class IncidentPipeline:
             id=incident_id,
             event=event,
             anomaly=anomaly,
+            rca=proposal.rca,
             patch=proposal,
             verification=verification,
             pr=pr_result,

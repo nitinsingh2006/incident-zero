@@ -35,6 +35,26 @@ class RootCauseAgent:
 
         return self._mock_propose(event, file_path, source_code)
 
+    def analyze_only(self, event: LogEvent, file_path: str, source_code: str) -> RCAReport:
+        """Produce an RCA-only report without generating a code patch (for slow 2xx requests)."""
+        if not self.force_mock and self.api_key.strip():
+            try:
+                proposal = self._call_gemini(event, file_path, source_code)
+                return proposal.rca
+            except Exception as exc:
+                logger.warning("Gemini analyze_only failed (%s); falling back to mock RCA.", exc)
+
+        return RCAReport(
+            root_cause=(
+                f"High latency ({event.latency_ms:.1f}ms) on successful {event.method} {event.endpoint} "
+                f"(HTTP {event.status_code})."
+            ),
+            severity="medium",
+            affected_file=file_path,
+            fix_summary="Investigate slow execution path or downstream I/O; no automatic code patch applied.",
+            confidence=0.6,
+        )
+
     def _call_gemini(self, event: LogEvent, file_path: str, source_code: str) -> PatchProposal:
         client = genai.Client(api_key=self.api_key)
         prompt = (
