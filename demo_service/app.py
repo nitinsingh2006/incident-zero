@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from demo_service.pricing import CATALOG, lookup_item_price
@@ -30,6 +30,8 @@ def checkout(payload: CheckoutRequest) -> dict[str, float | str]:
     Contains an intentional edge-case bug: if split_between == 0,
     per_person_amount divides by zero instead of returning a 400 validation error.
     """
+    if payload.split_between <= 0:
+        raise HTTPException(status_code=400, detail="split_between must be >= 1")
     unit_price = lookup_item_price(payload.item_id)
     subtotal = unit_price * payload.quantity
 
