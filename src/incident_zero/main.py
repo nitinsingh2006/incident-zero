@@ -1,5 +1,6 @@
 import hmac
 import logging
+import time
 import traceback as tb_module
 from pathlib import Path
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -82,28 +83,27 @@ def demo_trigger_healthy() -> IncidentRecord:
 @app.post("/demo/trigger-bug", response_model=IncidentRecord, dependencies=[Depends(require_demo_enabled)])
 def demo_trigger_bug() -> IncidentRecord:
     """Trigger the real ZeroDivisionError in demo_service and run the full self-healing pipeline."""
-    client = TestClient(demo_app, raise_server_exceptions=False)
+    client = TestClient(demo_app, raise_server_exceptions=True)
     payload = {"item_id": "laptop", "quantity": 1, "split_between": 0}
-    res = client.post("/checkout", json=payload)
-
-    trace = None
+    start = time.perf_counter()
+    status_code = 200
     err_type = None
-    if res.status_code >= 500:
-        err_type = "ZeroDivisionError"
-        trace = (
-            "Traceback (most recent call last):\n"
-            '  File "demo_service/app.py", line 42, in checkout\n'
-            "    per_person = round(total / payload.split_between, 2)\n"
-            "ZeroDivisionError: float division by zero"
-        )
-    else:
+    trace = None
+
+    try:
+        res = client.post("/checkout", json=payload)
+        status_code = res.status_code
+    except Exception as exc:
+        status_code = 500
+        err_type = type(exc).__name__
         trace = tb_module.format_exc()
 
+    latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
     event = LogEvent(
         endpoint="/checkout",
         method="POST",
-        status_code=res.status_code,
-        latency_ms=420.0,
+        status_code=status_code,
+        latency_ms=latency_ms,
         error_type=err_type,
         traceback=trace,
         request_payload=payload,
