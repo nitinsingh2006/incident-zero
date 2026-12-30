@@ -13,9 +13,19 @@ from incident_zero.models import LogEvent, PatchProposal, VerificationResult
 class SandboxVerifier:
     """Verifies a proposed patch inside an isolated Docker container or clean-env mock subprocess."""
 
-    def __init__(self, project_root: Path | None = None, use_docker: bool | None = None) -> None:
+    def __init__(
+        self,
+        project_root: Path | None = None,
+        use_docker: bool | None = None,
+        target_service_dir: str | None = None,
+        target_test_rel: str | None = None,
+        target_app_import: str | None = None,
+    ) -> None:
         self.project_root = project_root or settings.project_root
         self.use_docker = use_docker if use_docker is not None else settings.use_docker_sandbox
+        self.target_service_dir = target_service_dir or settings.target_service_dir
+        self.target_test_rel = target_test_rel or settings.target_test_rel
+        self.target_app_import = target_app_import or settings.target_app_import
 
     def verify(self, event: LogEvent, proposal: PatchProposal) -> VerificationResult:
         docker_available = bool(shutil.which("docker"))
@@ -34,8 +44,8 @@ class SandboxVerifier:
 
         with tempfile.TemporaryDirectory(prefix="incident_zero_sandbox_") as tmp_dir:
             sandbox_root = Path(tmp_dir)
-            src_service = self.project_root / settings.target_service_dir
-            dst_service = sandbox_root / settings.target_service_dir
+            src_service = self.project_root / self.target_service_dir
+            dst_service = sandbox_root / self.target_service_dir
             shutil.copytree(src_service, dst_service)
 
             target_file = sandbox_root / proposal.file_path
@@ -54,13 +64,13 @@ class SandboxVerifier:
             "PYTHONPATH": str(sandbox_root),
         }
 
-    @staticmethod
-    def _build_replay_script(event: LogEvent) -> str:
+    def _build_replay_script(self, event: LogEvent) -> str:
         payload_json = json.dumps(event.request_payload or {})
+        module_name, attr_name = self.target_app_import.split(":", 1)
         return (
             "import json\n"
             "from fastapi.testclient import TestClient\n"
-            "from demo_service.app import app\n"
+            f"from {module_name} import {attr_name} as app\n"
             "client = TestClient(app, raise_server_exceptions=False)\n"
             f"payload = json.loads({payload_json!r})\n"
             f"res = client.request({event.method!r}, {event.endpoint!r}, json=payload if {event.method!r} != 'GET' else None)\n"
@@ -83,7 +93,7 @@ class SandboxVerifier:
         timeout = settings.sandbox_timeout_seconds
         try:
             pytest_proc = subprocess.run(
-                [sys.executable, "-m", "pytest", "-q", settings.target_test_rel],
+                [sys.executable, "-m", "pytest", "-q", self.target_test_rel],
                 cwd=sandbox_root,
                 env=clean_env,
                 capture_output=True,
@@ -150,7 +160,7 @@ class SandboxVerifier:
         timeout = settings.sandbox_timeout_seconds
         try:
             pytest_proc = subprocess.run(
-                base_cmd + ["python", "-m", "pytest", "-q", settings.target_test_rel],
+                base_cmd + ["python", "-m", "pytest", "-q", self.target_test_rel],
                 capture_output=True,
                 text=True,
                 timeout=timeout,

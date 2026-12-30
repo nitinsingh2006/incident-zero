@@ -109,26 +109,39 @@ class RootCauseAgent:
             guard = (
                 "    if payload.split_between <= 0:\n"
                 '        raise HTTPException(status_code=400, detail="split_between must be >= 1")\n'
-                "    if payload.item_id not in CATALOG:\n"
-                '        raise HTTPException(status_code=404, detail="Unknown item_id")\n'
             )
             if "if payload.split_between <= 0:" not in updated:
-                updated = updated.replace(
-                    "    unit_price = CATALOG[payload.item_id]\n",
-                    guard + "    unit_price = CATALOG[payload.item_id]\n",
-                )
+                if "    unit_price = lookup_item_price(payload.item_id)\n" in updated:
+                    updated = updated.replace(
+                        "    unit_price = lookup_item_price(payload.item_id)\n",
+                        guard + "    unit_price = lookup_item_price(payload.item_id)\n",
+                    )
+                elif "    unit_price = CATALOG[payload.item_id]\n" in updated:
+                    updated = updated.replace(
+                        "    unit_price = CATALOG[payload.item_id]\n",
+                        guard + "    unit_price = CATALOG[payload.item_id]\n",
+                    )
             root_cause = (
-                "Unhandled ZeroDivisionError in /checkout when payload.split_between == 0 "
-                "(and unguarded CATALOG lookup on unknown item_id)."
+                "Unhandled ZeroDivisionError in /checkout when payload.split_between == 0."
             )
-            fix_summary = "Validate split_between >= 1 (HTTP 400) and item_id existence (HTTP 404) before calculation."
+            fix_summary = "Validate split_between >= 1 (HTTP 400) before division."
         elif "KeyError" in err:
             if "HTTPException" not in updated:
+                if "from fastapi import FastAPI" in updated:
+                    updated = updated.replace(
+                        "from fastapi import FastAPI",
+                        "from fastapi import FastAPI, HTTPException",
+                    )
+                else:
+                    updated = "from fastapi import HTTPException\n\n" + updated
+            if "return CATALOG[item_id]" in updated and "if item_id not in CATALOG:" not in updated:
                 updated = updated.replace(
-                    "from fastapi import FastAPI",
-                    "from fastapi import FastAPI, HTTPException",
+                    "    return CATALOG[item_id]\n",
+                    "    if item_id not in CATALOG:\n"
+                    '        raise HTTPException(status_code=404, detail="Unknown item_id")\n'
+                    "    return CATALOG[item_id]\n",
                 )
-            if "if payload.item_id not in CATALOG:" not in updated:
+            elif "unit_price = CATALOG[payload.item_id]" in updated and "if payload.item_id not in CATALOG:" not in updated:
                 updated = updated.replace(
                     "    unit_price = CATALOG[payload.item_id]\n",
                     "    if payload.item_id not in CATALOG:\n"

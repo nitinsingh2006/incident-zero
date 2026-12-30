@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     target_service_dir: str = "demo_service"
     target_file_rel: str = "demo_service/app.py"
     target_test_rel: str = "demo_service/tests/test_app.py"
+    target_app_import: str = "demo_service.app:app"
 
     @property
     def effective_mock_mode(self) -> bool:

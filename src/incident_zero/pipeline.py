@@ -1,3 +1,4 @@
+import re
 import uuid
 from pathlib import Path
 
@@ -19,14 +20,35 @@ class IncidentPipeline:
         sandbox: SandboxVerifier | None = None,
         pr_client: GitHubPRClient | None = None,
         project_root: Path | None = None,
+        target_service_dir: str | None = None,
+        default_target_file: str | None = None,
     ) -> None:
         self.detector = detector or AnomalyDetector(cooldown_seconds=settings.cooldown_seconds)
         self.agent = agent or RootCauseAgent()
         self.sandbox = sandbox or SandboxVerifier()
         self.pr_client = pr_client or GitHubPRClient()
         self.project_root = project_root or settings.project_root
+        self.target_service_dir = target_service_dir or settings.target_service_dir
+        self.default_target_file = default_target_file or settings.target_file_rel
         self.incidents: list[IncidentRecord] = []
         self.total_events: int = 0
+
+    def _resolve_target_file(self, traceback_text: str | None) -> str:
+        """Pick the innermost file from the traceback inside the configured service folder."""
+        if traceback_text:
+            service_root = (self.project_root / self.target_service_dir).resolve()
+            matches = re.findall(r'File "([^"]+)"', traceback_text)
+            for raw_path in reversed(matches):
+                candidate = Path(raw_path)
+                if not candidate.is_absolute():
+                    candidate = self.project_root / candidate
+                try:
+                    resolved = candidate.resolve()
+                except OSError:
+                    continue
+                if resolved.is_file() and (resolved == service_root or service_root in resolved.parents):
+                    return resolved.relative_to(self.project_root.resolve()).as_posix()
+        return self.default_target_file
 
     def process_event(self, event: LogEvent) -> IncidentRecord:
         self.total_events += 1
@@ -53,14 +75,15 @@ class IncidentPipeline:
             self.incidents.append(record)
             return record
 
-        target_path = self.project_root / settings.target_file_rel
+        target_file_rel = self._resolve_target_file(event.traceback)
+        target_path = self.project_root / target_file_rel
         source_code = target_path.read_text(encoding="utf-8")
 
         is_slow_success = (
             event.status_code < 400 and not event.error_type and not event.traceback
         )
         if is_slow_success:
-            rca = self.agent.analyze_only(event, settings.target_file_rel, source_code)
+            rca = self.agent.analyze_only(event, target_file_rel, source_code)
             record = IncidentRecord(
                 id=incident_id,
                 event=event,
@@ -71,7 +94,7 @@ class IncidentPipeline:
             self.incidents.append(record)
             return record
 
-        proposal = self.agent.propose_patch(event, settings.target_file_rel, source_code)
+        proposal = self.agent.propose_patch(event, target_file_rel, source_code)
 
         if proposal.updated_content.strip() == source_code.strip():
             record = IncidentRecord(

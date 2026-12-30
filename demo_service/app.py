@@ -1,13 +1,9 @@
 from fastapi import FastAPI
 from pydantic import BaseModel
 
-app = FastAPI(title="Demo Shop Checkout API", version="1.0.0")
+from demo_service.pricing import CATALOG, lookup_item_price
 
-CATALOG = {
-    "laptop": 65000.0,
-    "headphones": 2500.0,
-    "keyboard": 3200.0,
-}
+app = FastAPI(title="Demo Shop Checkout API", version="1.0.0")
 
 COUPONS = {
     "STUDENT10": 0.10,
@@ -32,10 +28,9 @@ def checkout(payload: CheckoutRequest) -> dict[str, float | str]:
     """Calculate order total and per-person split.
 
     Contains an intentional edge-case bug: if split_between == 0,
-    per_person_amount divides by zero instead of returning a 400 validation error
-    or defaulting safely.
+    per_person_amount divides by zero instead of returning a 400 validation error.
     """
-    unit_price = CATALOG[payload.item_id]
+    unit_price = lookup_item_price(payload.item_id)
     subtotal = unit_price * payload.quantity
 
     discount_rate = 0.0
