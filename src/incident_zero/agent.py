@@ -27,13 +27,18 @@ class RootCauseAgent:
         self.force_mock = mock_mode if mock_mode is not None else settings.effective_mock_mode
 
     def propose_patch(self, event: LogEvent, file_path: str, source_code: str) -> PatchProposal:
+        fallback_reason: str | None = None
         if not self.force_mock and self.api_key.strip():
             try:
                 return self._call_gemini(event, file_path, source_code)
             except Exception as exc:
-                logger.warning("Gemini call failed (%s); falling back to offline mock mode.", exc)
+                fallback_reason = f"Gemini failed ({exc}); fell back to offline mock mode."
+                logger.warning(fallback_reason)
 
-        return self._mock_propose(event, file_path, source_code)
+        proposal = self._mock_propose(event, file_path, source_code)
+        if fallback_reason is not None:
+            proposal.fallback_reason = fallback_reason
+        return proposal
 
     def analyze_only(self, event: LogEvent, file_path: str, source_code: str) -> RCAReport:
         """Produce an RCA-only report without generating a code patch (for slow 2xx requests)."""

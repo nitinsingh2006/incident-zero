@@ -36,6 +36,7 @@ class PatchProposal(BaseModel):
     rca: RCAReport
     mode: Literal["gemini", "mock"] = "mock"
     patch_available: bool = True
+    fallback_reason: str | None = None
 
 
 class VerificationResult(BaseModel):

@@ -34,3 +34,33 @@ def test_mock_mode_returns_no_fix_available_for_unknown_error():
     assert record.status == "no_fix_available"
     assert record.verification is None
     assert record.pr is None
+
+
+def test_default_gemini_model_is_not_deprecated_2_5_flash():
+    assert settings.gemini_model != "gemini-2.5-flash"
+    assert settings.gemini_model == "gemini-3.5-flash-lite"
+
+
+def test_gemini_failure_falls_back_to_mock_with_clear_reason(monkeypatch):
+    source_code = (Path(settings.project_root) / settings.target_file_rel).read_text(encoding="utf-8")
+    event = LogEvent(
+        endpoint="/checkout",
+        method="POST",
+        status_code=500,
+        latency_ms=200.0,
+        error_type="ZeroDivisionError",
+        traceback="ZeroDivisionError: float division by zero",
+    )
+
+    agent = RootCauseAgent(api_key="fake-key", mock_mode=False)
+
+    def fail_gemini(*args, **kwargs):
+        raise RuntimeError("429 Quota exceeded")
+
+    monkeypatch.setattr(agent, "_call_gemini", fail_gemini)
+    proposal = agent.propose_patch(event, settings.target_file_rel, source_code)
+
+    assert proposal.mode == "mock"
+    assert proposal.fallback_reason is not None
+    assert "429 Quota exceeded" in proposal.fallback_reason
+
