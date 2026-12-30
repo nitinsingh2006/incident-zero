@@ -10,7 +10,6 @@ COPY src/ src/
 COPY demo_service/ demo_service/
 
 ENV PYTHONPATH="/app/src:/app"
-ENV MOCK_MODE="true"
 
 EXPOSE 8000
 
