@@ -15,6 +15,8 @@ class Settings(BaseSettings):
 
     cooldown_seconds: int = 60
     use_docker_sandbox: bool = False
+    sandbox_docker_image: str = "incident-zero-sandbox:latest"
+    sandbox_timeout_seconds: int = 30
 
     project_root: Path = Path(__file__).resolve().parents[2]
     target_service_dir: str = "demo_service"
